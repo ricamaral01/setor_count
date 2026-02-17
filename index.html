@@ -2,78 +2,127 @@
 <html lang="pt-br">
 <head>
   <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width,initial-scale=1" />
-  <title>Leitor QR → Planilha</title>
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover" />
+  <title>LEITURA SETOR — QR → Planilha</title>
   <style>
-    body{font-family:Arial; padding:16px; max-width:520px; margin:auto}
-    button{padding:12px 16px; font-size:16px; width:100%}
-    input{width:100%; padding:12px; font-size:16px; margin:10px 0}
-    .ok{color:green} .err{color:crimson}
+    :root{
+      --bg:#0b1220; --card:#111a2e; --ink:#e5e7eb; --muted:#9aa4b2;
+      --ok:#22c55e; --err:#ef4444; --btn:#2563eb; --btn2:#334155;
+    }
+    body{margin:0; font-family:system-ui,-apple-system,Segoe UI,Roboto,Arial; background:var(--bg); color:var(--ink)}
+    .wrap{max-width:520px; margin:0 auto; padding:16px}
+    .card{background:var(--card); border:1px solid rgba(255,255,255,.08); border-radius:14px; padding:14px}
+    h1{font-size:18px; margin:0 0 10px 0}
+    .muted{color:var(--muted); font-size:13px}
+    .row{display:flex; gap:10px}
+    button{
+      width:100%; padding:14px 16px; border:0; border-radius:12px;
+      font-size:16px; font-weight:700; background:var(--btn); color:white; margin-top:10px;
+    }
+    .secondary{background:var(--btn2)}
+    input{
+      width:100%; padding:12px 12px; border-radius:12px; border:1px solid rgba(255,255,255,.12);
+      background:rgba(255,255,255,.06); color:var(--ink); font-size:15px; margin-top:10px;
+    }
+    #msg{margin-top:10px; font-weight:800}
+    .ok{color:var(--ok)} .err{color:var(--err)}
+    #reader{margin-top:12px; display:none}
   </style>
 </head>
 <body>
-  <h2>Leitor QR → Planilha</h2>
+  <div class="wrap">
+    <div class="card">
+      <h1>📷 LEITURA SETOR — QR → Planilha</h1>
+      <div class="muted">Lê o QR e grava em <b>LEITURA_SETOR / LEITURAS_QR</b> com DATAHORA + ID.</div>
 
-  <button id="btnScan">📷 Ler QR</button>
-  <input id="qr" placeholder="QR_RAW aparece aqui" />
+      <div class="row">
+        <button id="btnScan">Ler QR</button>
+        <button id="btnStop" class="secondary">Parar</button>
+      </div>
 
-  <button id="btnSend">✅ Enviar para planilha</button>
+      <input id="qr" placeholder="QR_RAW aparece aqui" readonly />
+      <div id="msg" class="muted">Pronto para ler.</div>
 
-  <p id="msg"></p>
+      <div id="reader"></div>
+    </div>
+  </div>
 
-  <!-- Lib simples de scanner -->
   <script src="https://unpkg.com/html5-qrcode"></script>
-  <div id="reader" style="width:100%; margin-top:12px; display:none;"></div>
 
   <script>
-    const SCRIPT_URL = "https://script.google.com/macros/s/AKfycbxt_jtnfMU__Opxv_b2C53T7NBfUBQAx6W5BtoExN_iR41NDwcwSNS3fZ7RE7fC5gjIkQ/exec";
+    // ✅ SEU LINK DO WEB APP (termina com /exec)
+    const SCRIPT_URL = "https://script.google.com/macros/s/AKfycbza29s00rHJwM6zHYi49HYMnAGZ037nNEH-VtWS_BkEUFui-ya5f9qWnFBp6v7JbxKp6A/exec";
 
-    const msg = (t, ok=true) => {
-      const el = document.getElementById("msg");
-      el.className = ok ? "ok" : "err";
-      el.textContent = t;
+    const elMsg = document.getElementById("msg");
+    const elQr  = document.getElementById("qr");
+
+    const setMsg = (t, ok=true) => {
+      elMsg.className = ok ? "ok" : "err";
+      elMsg.textContent = t;
     };
 
-    let qrCodeScanner;
+    let scanner = null;
+    let sending = false;
 
-    document.getElementById("btnScan").onclick = async () => {
-      document.getElementById("reader").style.display = "block";
-      if (!qrCodeScanner) qrCodeScanner = new Html5Qrcode("reader");
+    async function sendToSheet(qr_raw){
+      if (sending) return;
+      sending = true;
 
       try{
-        await qrCodeScanner.start(
+        setMsg("Enviando para planilha...");
+
+        // ✅ Envia como FORM (não dispara preflight/CORS chato)
+        const form = new URLSearchParams();
+        form.append("qr_raw", qr_raw);
+
+        const r = await fetch(SCRIPT_URL, { method: "POST", body: form });
+
+        // Às vezes o GAS retorna texto; tenta JSON com fallback
+        const txt = await r.text();
+        let j = {};
+        try { j = JSON.parse(txt); } catch(e){ j = { ok:false, error: "Resposta não-JSON: " + txt }; }
+
+        if (j.ok) setMsg("✅ Gravou! ID = " + j.id, true);
+        else setMsg("❌ Falhou: " + (j.error || "erro"), false);
+
+      } catch(e){
+        setMsg("❌ Failed to fetch / rede: " + e, false);
+      } finally {
+        sending = false;
+      }
+    }
+
+    async function startScan(){
+      document.getElementById("reader").style.display = "block";
+      if (!scanner) scanner = new Html5Qrcode("reader");
+
+      try{
+        await scanner.start(
           { facingMode: "environment" },
           { fps: 10, qrbox: 250 },
-          (decodedText) => {
-            document.getElementById("qr").value = decodedText;
-            msg("QR lido! Agora clique em ENVIAR ✅");
-            qrCodeScanner.stop();
+          async (decodedText) => {
+            // Para evitar duplicar leitura
+            try { await scanner.stop(); } catch(_){}
             document.getElementById("reader").style.display = "none";
+
+            elQr.value = decodedText;
+            setMsg("QR lido! Gravando...");
+            await sendToSheet(decodedText);
           }
         );
-      }catch(e){
-        msg("Erro ao abrir câmera: " + e, false);
+      } catch(e){
+        setMsg("❌ Não consegui abrir a câmera: " + e, false);
       }
-    };
+    }
 
-    document.getElementById("btnSend").onclick = async () => {
-      const qr_raw = document.getElementById("qr").value.trim();
-      if(!qr_raw){ msg("QR vazio.", false); return; }
+    async function stopScan(){
+      try { if (scanner) await scanner.stop(); } catch(_){}
+      document.getElementById("reader").style.display = "none";
+      setMsg("Leitura parada.", true);
+    }
 
-      msg("Enviando...");
-      try{
-        const r = await fetch(SCRIPT_URL, {
-          method: "POST",
-          headers: {"Content-Type":"application/json"},
-          body: JSON.stringify({ qr_raw })
-        });
-        const j = await r.json();
-        if(j.ok) msg("Gravou! SEQ = " + j.seq);
-        else msg("Falhou: " + (j.error || "erro"), false);
-      }catch(e){
-        msg("Erro de rede: " + e, false);
-      }
-    };
+    document.getElementById("btnScan").onclick = startScan;
+    document.getElementById("btnStop").onclick = stopScan;
   </script>
 </body>
 </html>
